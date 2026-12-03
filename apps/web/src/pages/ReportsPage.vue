@@ -1,0 +1,35 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { useQuery } from '@tanstack/vue-query';
+import { Download, FileBarChart, PackageSearch, TrendingDown, Warehouse } from 'lucide-vue-next';
+import Card from '@/components/ui/Card.vue';
+import Button from '@/components/ui/Button.vue';
+import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
+import { analyticsService, exportService, inventoryService } from '@/services';
+import { useAppStore } from '@/stores/app';
+import { formatCurrency, formatNumber } from '@/utils/format';
+
+const app = useAppStore(); const report = ref<'branches' | 'valuation' | 'slow'>('branches');
+const params = computed(() => ({ ...app.branchParam() }));
+const branches = useQuery({ queryKey: computed(() => ['report-branches', params.value]), queryFn: () => analyticsService.branches(params.value) });
+const valuation = useQuery({ queryKey: computed(() => ['report-valuation', params.value]), queryFn: () => inventoryService.valuation(params.value), enabled: computed(() => report.value === 'valuation') });
+const slow = useQuery({ queryKey: computed(() => ['report-slow', params.value]), queryFn: () => analyticsService.movement('slow-moving', params.value), enabled: computed(() => report.value === 'slow') });
+const rows = computed<Array<Record<string, unknown>>>(() => report.value === 'branches' ? (branches.data.value ?? []) as unknown as Array<Record<string, unknown>> : report.value === 'valuation' ? (valuation.data.value?.branches ?? []) as unknown as Array<Record<string, unknown>> : [...(slow.data.value?.slowMoving ?? []), ...(slow.data.value?.nonMoving ?? [])] as unknown as Array<Record<string, unknown>>);
+const loading = computed(() => report.value === 'branches' ? branches.isLoading.value : report.value === 'valuation' ? valuation.isLoading.value : slow.isLoading.value);
+const columns: TableColumn[] = [
+  { key: 'code', label: 'Kode', width: '100px' }, { key: 'name', label: 'Cabang / Produk' }, { key: 'productCount', label: 'Produk', align: 'right' },
+  { key: 'stockQuantity', label: 'Kuantitas', align: 'right' }, { key: 'stockValue', label: 'Nilai', align: 'right' },
+  { key: 'lowStockCount', label: 'Menipis', align: 'right' }, { key: 'outboundLast30Days', label: 'Keluar 30h', align: 'right' },
+];
+const valuationColumns: TableColumn[] = [{ key: 'code', label: 'Kode', width: '100px' }, { key: 'name', label: 'Cabang' }, { key: 'products', label: 'Produk', align: 'right' }, { key: 'quantity', label: 'Kuantitas', align: 'right' }, { key: 'value', label: 'Nilai stok', align: 'right' }];
+const slowColumns: TableColumn[] = [{ key: 'sku', label: 'SKU' }, { key: 'name', label: 'Produk' }, { key: 'category', label: 'Kategori' }, { key: 'classification', label: 'Klasifikasi' }, { key: 'stock', label: 'Stok', align: 'right' }, { key: 'stockValue', label: 'Nilai', align: 'right' }, { key: 'lastOutboundAt', label: 'Terakhir keluar' }];
+const activeColumns = computed(() => report.value === 'valuation' ? valuationColumns : report.value === 'slow' ? slowColumns : columns);
+async function download() { if (report.value === 'branches') { app.error('Ekspor belum tersedia', 'API belum menyediakan ekspor perbandingan cabang.'); return; } try { const blob = await exportService.download('inventory', 'xlsx', params.value); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `laporan-${report.value}-${new Date().toISOString().slice(0, 10)}.xlsx`; a.click(); URL.revokeObjectURL(url); } catch (e) { app.error('Ekspor gagal', e instanceof Error ? e.message : ''); } }
+</script>
+
+<template>
+  <div class="space-y-5"><div class="flex flex-wrap items-end justify-between gap-4"><div><h1 class="text-xl font-semibold text-slate-900">Laporan</h1><p class="mt-1 text-sm text-slate-500">Ringkasan nilai stok, kinerja cabang, dan produk lambat bergerak.</p></div><Button variant="outline" :disabled="report === 'branches'" :aria-label="report === 'branches' ? 'Ekspor cabang belum tersedia' : 'Ekspor XLSX'" @click="download"><Download :size="15"/> {{ report === 'branches' ? 'Ekspor belum tersedia' : 'Ekspor XLSX' }}</Button></div>
+    <div class="grid gap-3 sm:grid-cols-3"><button class="rounded-xl border bg-white p-4 text-left transition hover:border-blue-300" :class="report === 'branches' && 'border-blue-500 ring-1 ring-blue-100'" @click="report = 'branches'"><Warehouse :size="18" class="text-blue-600"/><p class="mt-3 text-sm font-semibold">Perbandingan Cabang</p><p class="mt-1 text-xs text-slate-500">Nilai, stok, dan pergerakan 30 hari</p></button><button class="rounded-xl border bg-white p-4 text-left transition hover:border-blue-300" :class="report === 'valuation' && 'border-blue-500 ring-1 ring-blue-100'" @click="report = 'valuation'"><PackageSearch :size="18" class="text-emerald-600"/><p class="mt-3 text-sm font-semibold">Valuasi Stok</p><p class="mt-1 text-xs text-slate-500">Nilai tercatat berdasarkan harga beli</p></button><button class="rounded-xl border bg-white p-4 text-left transition hover:border-blue-300" :class="report === 'slow' && 'border-blue-500 ring-1 ring-blue-100'" @click="report = 'slow'"><TrendingDown :size="18" class="text-amber-600"/><p class="mt-3 text-sm font-semibold">Produk Lambat Bergerak</p><p class="mt-1 text-xs text-slate-500">Outbound dan nilai stok terikat</p></button></div>
+    <Card><div class="mb-4 flex items-center gap-2"><FileBarChart :size="16" class="text-slate-500"/><h2 class="text-sm font-semibold">{{ report === 'branches' ? 'Perbandingan Cabang' : report === 'valuation' ? 'Valuasi Inventori' : 'Analisis Pergerakan Lambat' }}</h2></div><div v-if="report === 'valuation' && valuation.data.value" class="mb-4 grid gap-3 sm:grid-cols-2"><div class="rounded-lg bg-slate-50 p-3"><p class="text-xs text-slate-500">Total unit</p><p class="mt-1 text-lg font-semibold">{{ formatNumber(valuation.data.value.totalQuantity) }}</p></div><div class="rounded-lg bg-slate-50 p-3"><p class="text-xs text-slate-500">Total nilai</p><p class="mt-1 text-lg font-semibold">{{ formatCurrency(valuation.data.value.totalValue) }}</p></div></div><DataTable :columns="activeColumns" :rows="rows" :total="rows.length" :loading="loading" empty-title="Laporan belum memiliki data"><template #cell-stockValue="{ row }">{{ formatCurrency(row.stockValue as number) }}</template><template #cell-value="{ row }">{{ formatCurrency(row.value as number) }}</template><template #cell-stockQuantity="{ row }">{{ formatNumber(row.stockQuantity as number) }}</template><template #cell-quantity="{ row }">{{ formatNumber(row.quantity as number) }}</template><template #cell-products="{ row }">{{ formatNumber(row.products as number) }}</template><template #cell-productCount="{ row }">{{ formatNumber(row.productCount as number) }}</template><template #cell-lowStockCount="{ row }">{{ formatNumber(row.lowStockCount as number) }}</template><template #cell-outboundLast30Days="{ row }">{{ formatNumber(row.outboundLast30Days as number) }}</template><template #cell-stock="{ row }">{{ formatNumber(row.stock as number) }}</template></DataTable></Card>
+  </div>
+</template>

@@ -1,0 +1,455 @@
+// StockPilot PostgreSQL schema
+// StockBalance is the current-stock projection; StockMovement is the immutable ledger.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
+}
+
+enum RoleName {
+  SUPER_ADMIN
+  PURCHASING_MANAGER
+  BRANCH_MANAGER
+  WAREHOUSE_STAFF
+  VIEWER
+}
+
+enum BranchStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum ProductStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum StockStatus {
+  IN_STOCK
+  LOW_STOCK
+  OUT_OF_STOCK
+}
+
+enum MovementType {
+  OPENING_STOCK
+  PURCHASE_RECEIVED
+  SALES_OUT
+  STOCK_ADJUSTMENT
+  TRANSFER_IN
+  TRANSFER_OUT
+  CUSTOMER_RETURN
+  SUPPLIER_RETURN
+}
+
+enum TransferStatus {
+  DRAFT
+  PENDING_APPROVAL
+  IN_TRANSIT
+  PARTIALLY_RECEIVED
+  COMPLETED
+  CANCELLED
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum SupplierStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum AuditAction {
+  LOGIN
+  LOGIN_FAILED
+  LOGOUT
+  PASSWORD_CHANGE
+  CREATE
+  UPDATE
+  ARCHIVE
+  DELETE
+  ADJUST
+  APPROVE
+  DISPATCH
+  RECEIVE
+  CANCEL
+  IMPORT
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        RoleName @unique
+  description String?
+  permissions Json?
+  createdAt   DateTime @default(now())
+  users       User[]
+}
+
+model User {
+  id                 String                 @id @default(uuid())
+  email              String                 @unique
+  passwordHash       String
+  fullName           String
+  phone              String?
+  isActive           Boolean                @default(true)
+  roleId             String
+  role               Role                   @relation(fields: [roleId], references: [id])
+  lastLoginAt        DateTime?
+  passwordChangedAt  DateTime?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  branches           UserBranch[]
+  movements          StockMovement[]
+  transfersRequested StockTransfer[]        @relation("TransferRequestedBy")
+  transfersApproved  StockTransfer[]        @relation("TransferApprovedBy")
+  purchaseOrders     PurchaseOrder[]
+  receipts           PurchaseReceipt[]
+  auditLogs          AuditLog[]
+  refreshTokens      RefreshToken[]
+  priceHistory       SupplierPriceHistory[]
+  policyUpdates      ReorderPolicy[]
+
+  @@index([roleId])
+}
+
+model UserBranch {
+  id        String  @id @default(uuid())
+  userId    String
+  branchId  String
+  isPrimary Boolean @default(false)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch    Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, branchId])
+  @@index([branchId])
+}
+
+model Branch {
+  id              String          @id @default(uuid())
+  code            String          @unique
+  name            String
+  address         String?
+  city            String?
+  phone           String?
+  email           String?
+  managerName     String?
+  status          BranchStatus    @default(ACTIVE)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  users           UserBranch[]
+  inventories     StockBalance[]
+  movements       StockMovement[]
+  transfersFrom   StockTransfer[] @relation("TransferSource")
+  transfersTo     StockTransfer[] @relation("TransferDestination")
+  purchaseOrders  PurchaseOrder[]
+  reorderPolicies ReorderPolicy[]
+}
+
+model Category {
+  id          String    @id @default(uuid())
+  code        String    @unique
+  name        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  products    Product[]
+}
+
+model Product {
+  id                 String              @id @default(uuid())
+  sku                String              @unique
+  name               String
+  barcode            String?
+  brand              String?
+  categoryId         String
+  unitOfMeasure      String              @default("pcs")
+  description        String?
+  averageCost        Decimal             @default(0) @db.Decimal(18, 4)
+  sellingPrice       Decimal?            @db.Decimal(18, 4)
+  minStock           Decimal             @default(0) @db.Decimal(18, 4)
+  targetStock        Decimal             @default(0) @db.Decimal(18, 4)
+  status             ProductStatus       @default(ACTIVE)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  category           Category            @relation(fields: [categoryId], references: [id])
+  inventories        StockBalance[]
+  movements          StockMovement[]
+  transferItems      StockTransferItem[]
+  purchaseOrderItems PurchaseOrderItem[]
+  supplierProducts   SupplierProduct[]
+  reorderPolicies    ReorderPolicy[]
+
+  @@index([categoryId])
+  @@index([brand])
+  @@index([status])
+}
+
+model StockBalance {
+  id               String      @id @default(uuid())
+  branchId         String
+  productId        String
+  quantity         Decimal     @default(0) @db.Decimal(18, 4)
+  reservedQuantity Decimal     @default(0) @db.Decimal(18, 4)
+  averageCost      Decimal     @default(0) @db.Decimal(18, 4)
+  stockStatus      StockStatus @default(OUT_OF_STOCK)
+  lastMovementAt   DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  branch           Branch      @relation(fields: [branchId], references: [id])
+  product          Product     @relation(fields: [productId], references: [id])
+
+  @@unique([branchId, productId])
+  @@index([productId])
+  @@index([stockStatus])
+}
+
+model StockMovement {
+  id                String       @id @default(uuid())
+  transactionNumber String       @unique
+  productId         String
+  branchId          String
+  movementType      MovementType
+  quantity          Decimal      @db.Decimal(18, 4)
+  previousStock     Decimal      @db.Decimal(18, 4)
+  resultingStock    Decimal      @db.Decimal(18, 4)
+  unitCost          Decimal?     @db.Decimal(18, 4)
+  referenceNumber   String?
+  notes             String?
+  movementDate      DateTime     @default(now())
+  createdById       String
+  createdAt         DateTime     @default(now())
+  product           Product      @relation(fields: [productId], references: [id])
+  branch            Branch       @relation(fields: [branchId], references: [id])
+  createdBy         User         @relation(fields: [createdById], references: [id])
+
+  @@index([branchId, productId])
+  @@index([movementDate])
+  @@index([movementType])
+  @@index([referenceNumber])
+  @@index([productId, movementDate])
+}
+
+model StockTransfer {
+  id                  String              @id @default(uuid())
+  transferNumber      String              @unique
+  sourceBranchId      String
+  destinationBranchId String
+  status              TransferStatus      @default(DRAFT)
+  notes               String?
+  requestedById       String
+  approvedById        String?
+  approvedAt          DateTime?
+  dispatchedAt        DateTime?
+  receivedAt          DateTime?
+  cancelledAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  sourceBranch        Branch              @relation("TransferSource", fields: [sourceBranchId], references: [id])
+  destinationBranch   Branch              @relation("TransferDestination", fields: [destinationBranchId], references: [id])
+  requestedBy         User                @relation("TransferRequestedBy", fields: [requestedById], references: [id])
+  approvedBy          User?               @relation("TransferApprovedBy", fields: [approvedById], references: [id])
+  items               StockTransferItem[]
+
+  @@index([status])
+  @@index([sourceBranchId])
+  @@index([destinationBranchId])
+}
+
+model StockTransferItem {
+  id                 String        @id @default(uuid())
+  transferId         String
+  productId          String
+  requestedQuantity  Decimal       @db.Decimal(18, 4)
+  dispatchedQuantity Decimal       @default(0) @db.Decimal(18, 4)
+  receivedQuantity   Decimal       @default(0) @db.Decimal(18, 4)
+  unitCost           Decimal?      @db.Decimal(18, 4)
+  notes              String?
+  transfer           StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product            Product       @relation(fields: [productId], references: [id])
+
+  @@unique([transferId, productId])
+  @@index([productId])
+}
+
+model Supplier {
+  id             String            @id @default(uuid())
+  code           String            @unique
+  name           String
+  contactPerson  String?
+  phone          String?
+  email          String?
+  address        String?
+  notes          String?
+  status         SupplierStatus    @default(ACTIVE)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  products       SupplierProduct[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([status])
+}
+
+model SupplierProduct {
+  id                  String                 @id @default(uuid())
+  supplierId          String
+  productId           String
+  supplierProductCode String?
+  purchasePrice       Decimal                @db.Decimal(18, 4)
+  minOrderQuantity    Decimal                @default(1) @db.Decimal(18, 4)
+  leadTimeDays        Int                    @default(7)
+  isPreferred         Boolean                @default(false)
+  lastUpdatedAt       DateTime               @default(now())
+  createdAt           DateTime               @default(now())
+  supplier            Supplier               @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  product             Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  priceHistory        SupplierPriceHistory[]
+
+  @@unique([supplierId, productId])
+  @@index([productId])
+}
+
+model SupplierPriceHistory {
+  id                String          @id @default(uuid())
+  supplierProductId String
+  price             Decimal         @db.Decimal(18, 4)
+  effectiveFrom     DateTime        @default(now())
+  recordedById      String?
+  createdAt         DateTime        @default(now())
+  supplierProduct   SupplierProduct @relation(fields: [supplierProductId], references: [id], onDelete: Cascade)
+  recordedBy        User?           @relation(fields: [recordedById], references: [id])
+
+  @@index([supplierProductId, effectiveFrom])
+}
+
+model PurchaseOrder {
+  id                   String              @id @default(uuid())
+  poNumber             String              @unique
+  supplierId           String
+  destinationBranchId  String
+  orderDate            DateTime            @default(now())
+  expectedDeliveryDate DateTime?
+  status               PurchaseOrderStatus @default(DRAFT)
+  notes                String?
+  subtotal             Decimal             @default(0) @db.Decimal(18, 4)
+  totalAmount          Decimal             @default(0) @db.Decimal(18, 4)
+  createdById          String
+  submittedAt          DateTime?
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  supplier             Supplier            @relation(fields: [supplierId], references: [id])
+  destinationBranch    Branch              @relation(fields: [destinationBranchId], references: [id])
+  createdBy            User                @relation(fields: [createdById], references: [id])
+  items                PurchaseOrderItem[]
+  receipts             PurchaseReceipt[]
+
+  @@index([status])
+  @@index([supplierId])
+  @@index([destinationBranchId])
+}
+
+model PurchaseOrderItem {
+  id               String                @id @default(uuid())
+  purchaseOrderId  String
+  productId        String
+  quantity         Decimal               @db.Decimal(18, 4)
+  receivedQuantity Decimal               @default(0) @db.Decimal(18, 4)
+  unitPrice        Decimal               @db.Decimal(18, 4)
+  lineTotal        Decimal               @db.Decimal(18, 4)
+  purchaseOrder    PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product          Product               @relation(fields: [productId], references: [id])
+  receiptItems     PurchaseReceiptItem[]
+
+  @@unique([purchaseOrderId, productId])
+  @@index([productId])
+}
+
+model PurchaseReceipt {
+  id              String                @id @default(uuid())
+  receiptNumber   String                @unique
+  purchaseOrderId String
+  receivedAt      DateTime              @default(now())
+  receivedById    String
+  notes           String?
+  createdAt       DateTime              @default(now())
+  purchaseOrder   PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id])
+  receivedBy      User                  @relation(fields: [receivedById], references: [id])
+  items           PurchaseReceiptItem[]
+
+  @@index([purchaseOrderId])
+}
+
+model PurchaseReceiptItem {
+  id                  String            @id @default(uuid())
+  receiptId           String
+  purchaseOrderItemId String
+  quantity            Decimal           @db.Decimal(18, 4)
+  unitCost            Decimal           @db.Decimal(18, 4)
+  receipt             PurchaseReceipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  purchaseOrderItem   PurchaseOrderItem @relation(fields: [purchaseOrderItemId], references: [id])
+
+  @@index([receiptId])
+}
+
+model ReorderPolicy {
+  id           String   @id @default(uuid())
+  productId    String
+  branchId     String
+  safetyStock  Decimal  @default(0) @db.Decimal(18, 4)
+  targetStock  Decimal? @db.Decimal(18, 4)
+  leadTimeDays Int?
+  notes        String?
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  branch       Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  updatedBy    User?    @relation(fields: [updatedById], references: [id])
+
+  @@unique([productId, branchId])
+  @@index([branchId])
+}
+
+model AuditLog {
+  id             String      @id @default(uuid())
+  userId         String?
+  action         AuditAction
+  entityType     String
+  entityId       String?
+  previousValues Json?
+  newValues      Json?
+  description    String?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime    @default(now())
+  user           User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([userId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}

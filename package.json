@@ -1,0 +1,33 @@
+{
+  "name": "stockpilot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": ["apps/*", "packages/*"],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "dev:api": "bun run --cwd apps/api dev",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build": "bun run build:api && bun run build:web",
+    "build:api": "bun run --cwd apps/api build",
+    "build:web": "bun run --cwd apps/web build",
+    "test": "bun run test:api && bun run test:web",
+    "test:api": "bun run --cwd apps/api test",
+    "test:web": "bun run --cwd apps/web test",
+    "typecheck": "bun run typecheck:api && bun run typecheck:web",
+    "typecheck:api": "bun run --cwd apps/api typecheck",
+    "typecheck:web": "bun run --cwd apps/web typecheck",
+    "prisma:generate": "bun run --cwd apps/api prisma:generate",
+    "prisma:migrate": "bun run --cwd apps/api prisma:migrate",
+    "prisma:studio": "bun run --cwd apps/api prisma:studio",
+    "db:seed": "bun run --cwd apps/api db:seed",
+    "db:reset": "bun run --cwd apps/api db:reset",
+    "contracts:generate": "bun run --cwd packages/api-contracts generate"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "5.7.3"
+  }
+}
